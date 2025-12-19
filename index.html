@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>T2T for Character Design</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; overflow: hidden; background-color: #f8fafc; }
+        .voronoi-cell { transition: fill 0.2s, fill-opacity 0.2s; }
+        .label-text { pointer-events: none; user-select: none; }
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        input[type="number"]::-webkit-inner-spin-button, 
+        input[type="number"]::-webkit-outer-spin-button { opacity: 1; }
+        .map-svg { background-color: white; cursor: crosshair; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const FACET_WEIGHTS = {
+            HUM: [5, 6, 8, 7], EMO: [6, 7, 5, 8], EXT: [5, 7, 8, 6],
+            AGR: [7, 6, 5, 8], CON: [5, 8, 6, 7], OPN: [6, 5, 7, 8]
+        };
+
+        const RANK_COLORS = ["#E6194B", "#F5793A", "#808000", "#4363d8", "#911eb4"];
+
+        const Projector = {
+            calculateProjected: (d) => ({
+                x: (Number(d.O || 0) * 0.56) - (Number(d.H || 0) * 0.75),
+                y: (Number(d.A || 0) * 0.86) + (Number(d.X || 0) * 0.77)
+            }),
+            calculateHXC: (ts) => {
+                let sH=0, sE=0, sX=0, sA=0, sC=0, sO=0, tW=0;
+                ts.forEach(t => {
+                    const w = Number(t.weight) || 1;
+                    const getD = (p) => {
+                        const ws = FACET_WEIGHTS[p];
+                        let vs=0, wsSum=0;
+                        for(let i=0; i<4; i++) {
+                            vs += Number(t[`${p}${i}`] || 0) * ws[i];
+                            wsSum += ws[i];
+                        }
+                        return vs / wsSum;
+                    };
+                    sH += getD('HUM') * w; sE += getD('EMO') * w; sX += getD('EXT') * w;
+                    sA += getD('AGR') * w; sC += getD('CON') * w; sO += getD('OPN') * w;
+                    tW += w;
+                });
+                return tW === 0 ? {H:0,E:0,X:0,A:0,C:0,O:0} : {H:sH/tW, E:sE/tW, X:sX/tW, A:sA/tW, C:sC/tW, O:sO/tW};
+            }
+        };
+
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current) {
+                    lucide.createIcons({
+                        targets: [iconRef.current],
+                        icons: { [name]: true },
+                        attrs: { "stroke-width": 2.5, width: size, height: size, class: className }
+                    });
+                }
+            });
+            return <i ref={iconRef} data-lucide={name} className={className}></i>;
+        };
+
+        const MapComponent = ({ points, mode, colorScales, selectedNode, setSelectedNode, isCustomTab }) => {
+            const svgRef = useRef(null);
+            const gRef = useRef(null);
+            const [zoomTransform, setZoomTransform] = useState(d3.zoomIdentity);
+
+            useEffect(() => {
+                const svg = d3.select(svgRef.current);
+                const zoom = d3.zoom()
+                    .scaleExtent([0.1, 10])
+                    .on("zoom", (event) => {
+                        setZoomTransform(event.transform);
+                        d3.select(gRef.current).attr("transform", event.transform);
+                    });
+                svg.call(zoom);
+            }, []);
+
+            useEffect(() => {
+                const g = d3.select(gRef.current);
+                g.selectAll("*").remove();
+                if (!points.length) return;
+
+                const width = 1000, height = 1000;
+                const extentX = d3.extent(points, d => d.x);
+                const extentY = d3.extent(points, d => d.y);
+                const midX = (extentX[0] + extentX[1]) / 2 || 0;
+                const midY = (extentY[0] + extentY[1]) / 2 || 0;
+                const maxRange = Math.max(extentX[1] - extentX[0], extentY[1] - extentY[0], 2) * 1.1;
+
+                const xScale = d3.scaleLinear().domain([midX - maxRange / 2, midX + maxRange / 2]).range([0, width]);
+                const yScale = d3.scaleLinear().domain([midY - maxRange / 2, midY + maxRange / 2]).range([height, 0]);
+
+                const delaunay = d3.Delaunay.from(points, d => xScale(d.x), d => yScale(d.y));
+                const voronoi = delaunay.voronoi([0, 0, width, height]);
+
+                g.append("g").selectAll("path").data(points).join("path")
+                    .attr("d", (d, i) => voronoi.renderCell(i))
+                    .attr("fill", d => (isCustomTab && d.isSample) ? "white" : (mode === 'default' ? "white" : colorScales[mode](d[mode])))
+                    .attr("stroke", "#f1f5f9")
+                    .attr("stroke-width", 0.5 / zoomTransform.k)
+                    .attr("class", "voronoi-cell")
+                    .attr("fill-opacity", d => selectedNode && d.id !== selectedNode.id ? 0.2 : 0.8);
+
+                const dots = g.append("g").selectAll("circle").data(points).join("circle")
+                    .attr("cx", d => xScale(d.x))
+                    .attr("cy", d => yScale(d.y))
+                    .attr("r", d => (selectedNode && d.id === selectedNode.id) ? 8 / zoomTransform.k : 4 / zoomTransform.k)
+                    .attr("fill", d => {
+                        if (selectedNode && d.id === selectedNode.id) return "#f97316";
+                        if (selectedNode) {
+                            const sTropes = selectedNode.tropes?.map(t => t.id) || [];
+                            const common = d.tropes?.find(t => sTropes.includes(t.id));
+                            if (common) return RANK_COLORS[sTropes.indexOf(common.id) % RANK_COLORS.length];
+                        }
+                        if (isCustomTab && d.isSample) return "#315e35";
+                        return d.isSample ? "#0f172a" : "#4f46e5";
+                    })
+                    .attr("stroke", "white")
+                    .attr("stroke-width", 0.5 / zoomTransform.k)
+                    .style("cursor", "pointer")
+                    .on("click", (e, d) => {
+                        e.stopPropagation();
+                        setSelectedNode(selectedNode?.id === d.id ? null : d);
+                    });
+
+                g.append("g").selectAll("text").data(points).join("text")
+                    .attr("x", d => xScale(d.x))
+                    .attr("y", d => yScale(d.y) - (10 / zoomTransform.k))
+                    .attr("text-anchor", "middle")
+                    .attr("font-size", `${9 / zoomTransform.k}px`)
+                    .attr("font-weight", "900")
+                    .attr("fill", d => (isCustomTab && d.isSample) ? "#315e35" : "#475569")
+                    .attr("class", "label-text")
+                    .text(d => d.name);
+
+            }, [points, mode, zoomTransform, selectedNode, isCustomTab]);
+
+            return (
+                <div className="flex-1 bg-slate-100 relative overflow-hidden flex items-center justify-center" onClick={() => setSelectedNode(null)}>
+                    <svg ref={svgRef} viewBox="0 0 1000 1000" className="w-full h-auto max-h-full bg-white shadow-inner border cursor-move map-svg">
+                        <g ref={gRef}></g>
+                    </svg>
+                </div>
+            );
+        };
+
+        const NodeInfoSection = ({ node, onClose, onDelete }) => {
+            if (!node) return (
+                <div className="flex-1 flex flex-col items-center justify-center text-slate-300 p-8 border-t border-slate-100 bg-slate-50/50">
+                    <Icon name="info" size={32} className="mb-2 opacity-20" />
+                    <p className="text-[10px] font-black uppercase tracking-widest text-center leading-relaxed">Select a character<br/>to view details</p>
+                </div>
+            );
+            return (
+                <div className="flex-1 flex flex-col border-t border-slate-200 bg-slate-900 text-white p-5 animate-in fade-in slide-in-from-bottom-2">
+                    <div className="flex justify-between items-center mb-4">
+                        <div className="flex items-center gap-2">
+                            <div className={`p-1.5 rounded-lg ${node.isSample ? 'bg-green-900/50' : 'bg-indigo-900/50'}`}>
+                                <Icon name={node.isSample ? "database" : "user"} size={16} className={node.isSample ? "text-green-400" : "text-indigo-400"} />
+                            </div>
+                            <h4 className="font-black text-sm truncate max-w-[200px] uppercase tracking-tight" title={node.name}>{node.name}</h4>
+                        </div>
+                        <button onClick={onClose} className="text-slate-500 hover:text-white transition-colors"><Icon name="x" size={18} /></button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 mb-4">
+                        {['H', 'E', 'X', 'A', 'C', 'O'].map(k => (
+                            <div key={k} className="flex flex-col items-center bg-slate-800/50 py-1.5 rounded-lg border border-slate-800/50">
+                                <span className="text-[9px] font-black text-slate-500">{k}</span>
+                                <span className="text-[11px] font-bold text-white">{(node[k] || 0).toFixed(2)}</span>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="space-y-1 mb-4 flex-1 overflow-y-auto">
+                        <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest mb-2 px-1">Top 5 Tropes</p>
+                        {node.tropes?.slice(0, 5).map((t, i) => (
+                            <div key={i} className="flex justify-between items-center bg-slate-800/30 px-3 py-1.5 rounded-lg border border-slate-800/30" title={t.name}>
+                                <span className="text-[10px] font-bold truncate pr-1" style={{ color: RANK_COLORS[i] }}>#{t.name}</span>
+                                <span className="text-[8px] font-black text-slate-600 flex-none">{t.weight}</span>
+                            </div>
+                        ))}
+                    </div>
+
+                    {!node.isSample && (
+                        <button 
+                            onClick={(e) => { e.stopPropagation(); onDelete(node.id); onClose(); }}
+                            className="w-full bg-rose-500 hover:bg-rose-600 text-white py-2.5 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-2 shadow-lg shadow-rose-900/20"
+                        >
+                            <Icon name="trash-2" size={14} /> Remove Character
+                        </button>
+                    )}
+                </div>
+            );
+        };
+
+        const ArchiveView = ({ data }) => {
+            const [mode, setMode] = useState('default');
+            const [selectedNode, setSelectedNode] = useState(null);
+            const colorScales = useMemo(() => ({
+                'H': d3.scaleLinear().domain([-3, 0, 3]).range(["#dcf0d4", "#5ca73d", "#28481a"]),
+                'E': d3.scaleLinear().domain([-3, 0, 3]).range(["#fef8e8", "#f5cc53", "#7b662a"]),
+                'X': d3.scaleLinear().domain([-3, 0, 3]).range(["#faeaea", "#ec9586", "#764b43"]),
+                'A': d3.scaleLinear().domain([-3, 0, 3]).range(["#fbe9ed", "#e88ba0", "#744650"]),
+                'C': d3.scaleLinear().domain([-3, 0, 3]).range(["#ebdff2", "#cbabde", "#8957b3"]),
+                'O': d3.scaleLinear().domain([-3, 0, 3]).range(["#d9eaef", "#63acd6", "#1d628a"])
+            }), []);
+
+            return (
+                <div className="flex w-full h-full relative">
+                    <MapComponent 
+                        points={data.map(d => ({ ...d, isSample: true, id: `arch-${d.idx}` }))} 
+                        mode={mode} colorScales={colorScales} 
+                        selectedNode={selectedNode} setSelectedNode={setSelectedNode}
+                        isCustomTab={false}
+                    />
+                    <aside className="w-80 bg-white border-l flex flex-col shadow-xl z-10 overflow-hidden">
+                        <div className="p-6 flex-none border-b">
+                            <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-2 mb-6"><Icon name="layers" size={14} /> Trait Tendency Filter</h3>
+                            <div className="grid grid-cols-1 gap-2">
+                                {['default', 'H', 'E', 'X', 'A', 'C', 'O'].map(m => (
+                                    <button key={m} onClick={() => setMode(m)} className={`px-4 py-3 rounded-xl text-xs font-bold text-left transition-all ${mode === m ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-slate-50 text-slate-600 hover:bg-slate-100'}`}>
+                                        {m === 'default' ? 'Default View' : `Dimension ${m}`}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <NodeInfoSection node={selectedNode} onClose={() => setSelectedNode(null)} />
+                    </aside>
+                </div>
+            );
+        };
+
+        const DesignerView = ({ savedChars, onSave, onDelete, tropeLibrary, archiveData, onBatchSave }) => {
+            const [charName, setCharName] = useState("New Character");
+            const [selectedTropes, setSelectedTropes] = useState([]);
+            const [selectedNode, setSelectedNode] = useState(null);
+            const [selectedSampleIds, setSelectedSampleIds] = useState(new Set());
+            const [sampleSearch, setSampleSearch] = useState("");
+            const [alertMsg, setAlertMsg] = useState(null);
+            const fileInputRef = useRef(null);
+
+            const sortedLibrary = useMemo(() => [...tropeLibrary].sort((a, b) => a.trope_name.localeCompare(b.trope_name)), [tropeLibrary]);
+            const filteredSamples = useMemo(() => archiveData.filter(s => s.name.toLowerCase().includes(sampleSearch.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name)), [archiveData, sampleSearch]);
+
+            const activePoints = useMemo(() => {
+                const customs = savedChars.map(c => ({ ...c, ...Projector.calculateProjected(c), isSample: false }));
+                const samples = archiveData.filter(s => selectedSampleIds.has(s.idx)).map(s => ({ ...s, ...Projector.calculateProjected(s), isSample: true, id: `custom-sample-${s.idx}` }));
+                return [...customs, ...samples];
+            }, [savedChars, archiveData, selectedSampleIds]);
+
+            const handleImport = (event) => {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const rows = d3.csvParse(e.target.result);
+                        if (rows.length === 0) throw new Error("Empty file.");
+                        if (!rows[0].stu_name) throw new Error("Invalid format: 'stu_name' column missing.");
+
+                        const processed = rows.map((row, rIdx) => {
+                            const characterTropes = [];
+                            for(let i=0; i<10; i++) {
+                                const tropeCell = row[`stu_trope_${i}`];
+                                if (tropeCell && tropeCell.includes(';')) {
+                                    const [tid, w] = tropeCell.split(';');
+                                    const matchedTrope = tropeLibrary.find(t => t.trope_idx === tid);
+                                    if (matchedTrope) characterTropes.push({ ...matchedTrope, weight: Number(w) || 1 });
+                                }
+                            }
+                            const sortedTropes = characterTropes
+                                .map(t => ({ id: t.trope_idx, name: t.trope_name, weight: t.weight }))
+                                .sort((a, b) => b.weight - a.weight);
+
+                            return {
+                                id: `imported-${Date.now()}-${rIdx}`,
+                                name: row.stu_name,
+                                ...Projector.calculateHXC(characterTropes),
+                                tropes: sortedTropes
+                            };
+                        });
+                        onBatchSave(processed);
+                        if (fileInputRef.current) fileInputRef.current.value = "";
+                    } catch (err) {
+                        setAlertMsg(err.message);
+                        if (fileInputRef.current) fileInputRef.current.value = "";
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            const handleExport = () => {
+                if (savedChars.length === 0) return;
+                const rows = savedChars.map((c, idx) => {
+                    const row = { stu_idx: idx, stu_name: c.name };
+                    for (let i = 0; i < 10; i++) {
+                        const t = c.tropes[i];
+                        row[`stu_trope_${i}`] = t ? `${t.id};${t.weight}` : "";
+                    }
+                    return row;
+                });
+                const csv = d3.csvFormat(rows);
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.setAttribute("href", url);
+                link.setAttribute("download", `T2T_Custom_Characters.csv`);
+                link.style.visibility = 'hidden';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            const deploy = () => {
+                if (!selectedTropes.length) return;
+                const sortedTropes = [...selectedTropes]
+                    .map(t => ({ id: t.trope_idx, name: t.trope_name, weight: t.weight }))
+                    .sort((a, b) => b.weight - a.weight);
+
+                onSave({ 
+                    name: charName, ...Projector.calculateHXC(selectedTropes), 
+                    tropes: sortedTropes
+                });
+                setCharName("New Character"); setSelectedTropes([]); setSelectedNode(null);
+            };
+
+            const isExportDisabled = savedChars.length === 0;
+
+            return (
+                <div className="flex h-full w-full bg-slate-50 relative">
+                    {alertMsg && (
+                        <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm z-[200] flex items-center justify-center p-4" onClick={() => setAlertMsg(null)}>
+                            <div className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
+                                <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mb-6 mx-auto">
+                                    <Icon name="alert-circle" size={32} />
+                                </div>
+                                <h3 className="text-xl font-black text-center text-slate-900 mb-2">Import Error</h3>
+                                <p className="text-sm text-slate-500 text-center mb-8 font-medium leading-relaxed">{alertMsg}</p>
+                                <button onClick={() => setAlertMsg(null)} className="w-full bg-slate-900 text-white py-4 rounded-2xl font-black hover:bg-black transition-colors">Close</button>
+                            </div>
+                        </div>
+                    )}
+
+                    <aside className="w-[380px] bg-white border-r flex flex-col overflow-hidden shadow-sm" onClick={e => e.stopPropagation()}>
+                        <div className="p-5 border-b space-y-2">
+                            <label className="w-full bg-indigo-50 border border-indigo-100 text-indigo-600 py-2.5 rounded-xl text-[10px] font-black flex items-center justify-center gap-2 cursor-pointer hover:bg-indigo-100 transition-colors shadow-sm">
+                                <Icon name="upload" size={14} /> Import Custom Characters via CSV
+                                <input type="file" ref={fileInputRef} accept=".csv" className="hidden" onChange={handleImport} />
+                            </label>
+                            
+                            <button 
+                                onClick={handleExport}
+                                disabled={isExportDisabled}
+                                className={`w-full py-2.5 rounded-xl text-[10px] font-black flex items-center justify-center gap-2 transition-all shadow-sm ${
+                                    isExportDisabled 
+                                    ? 'bg-slate-50 text-slate-300 border border-slate-100 cursor-not-allowed shadow-none' 
+                                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                                }`}
+                            >
+                                <Icon name="download" size={14} className={isExportDisabled ? "opacity-20" : ""} /> Export Custom Characters via CSV
+                            </button>
+                        </div>
+                        
+                        <div className="p-5 border-b space-y-4">
+                            <div>
+                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Create Character</label>
+                                <input type="text" className="w-full border-2 border-slate-100 rounded-xl p-3 mt-1 font-black focus:border-indigo-500 outline-none transition-all" value={charName} onChange={e => setCharName(e.target.value)} />
+                            </div>
+                            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 max-h-48 overflow-y-auto space-y-2">
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Selected Tropes ({selectedTropes.length}/10)</p>
+                                {selectedTropes.map(t => (
+                                    <div key={t.trope_name} className="flex items-center gap-3 bg-white p-2 pl-3 rounded-lg border group shadow-sm hover:bg-slate-50" title={t.trope_name}>
+                                        <span className="text-[11px] font-bold text-slate-700 flex-1 truncate">#{t.trope_name}</span>
+                                        <input type="number" min="1" max="5" value={t.weight} onChange={e => setSelectedTropes(selectedTropes.map(st => st.trope_name === t.trope_name ? { ...st, weight: parseInt(e.target.value) || 1 } : st))} className="w-12 text-center border rounded font-bold text-xs p-1" />
+                                        <button onClick={() => setSelectedTropes(selectedTropes.filter(st => st.trope_name !== t.trope_name))} className="w-8 h-8 flex items-center justify-center bg-red-600 text-white rounded-lg shadow-sm hover:bg-red-700 transition-colors font-black text-xs">x</button>
+                                    </div>
+                                ))}
+                            </div>
+                            <button onClick={deploy} disabled={!selectedTropes.length} className="w-full bg-slate-900 hover:bg-black disabled:bg-slate-100 disabled:text-slate-300 text-white font-black py-4 rounded-2xl shadow-xl flex items-center justify-center gap-2 transition-all active:scale-95"><Icon name="play" size={18} /> Deploy to Map</button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-5 bg-slate-50/50">
+                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Trope Library (A-Z)</p>
+                            <div className="grid grid-cols-2 gap-2">
+                                {sortedLibrary.map(t => (
+                                    <button key={t.trope_name} onClick={() => selectedTropes.length < 10 && setSelectedTropes([...selectedTropes, { ...t, weight: 1 }])} disabled={selectedTropes.some(st => st.trope_name === t.trope_name) || selectedTropes.length >= 10} className="text-left px-3 py-2 bg-white border rounded-lg text-[10px] font-bold hover:border-indigo-400 hover:shadow-sm disabled:opacity-30 transition-all truncate" title={t.trope_name}>{t.trope_name}</button>
+                                ))}
+                            </div>
+                        </div>
+                    </aside>
+                    
+                    <div className="flex-1 relative flex items-center justify-center overflow-hidden">
+                        <MapComponent points={activePoints} mode="default" selectedNode={selectedNode} setSelectedNode={setSelectedNode} isCustomTab={true} />
+                    </div>
+
+                    <aside className="w-[380px] bg-white border-l flex flex-col shadow-sm z-10 overflow-hidden" onClick={e => e.stopPropagation()}>
+                        <div className="p-5 flex-none space-y-4 border-b">
+                            <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-2"><Icon name="users" size={14} /> Sample Data Selection</h3>
+                            <div className="relative">
+                                <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                <input type="text" placeholder="Search students..." className="w-full bg-slate-100 rounded-xl py-2 pl-9 pr-4 text-[10px] font-bold outline-none transition-all border border-transparent focus:border-indigo-200" value={sampleSearch} onChange={e => setSampleSearch(e.target.value)} />
+                            </div>
+                        </div>
+                        <div className="h-60 overflow-y-auto p-4 bg-slate-50/30 flex-none border-b border-slate-100">
+                            <div className="grid grid-cols-3 gap-1.5">
+                                {filteredSamples.map(s => (
+                                    <label key={s.idx} className={`flex items-center gap-1.5 p-1.5 rounded-lg cursor-pointer transition-all border ${selectedSampleIds.has(s.idx) ? 'bg-green-50 border-green-200' : 'bg-white border-slate-100 hover:bg-slate-100'}`} title={s.name}>
+                                        <input type="checkbox" checked={selectedSampleIds.has(s.idx)} onChange={() => { const next = new Set(selectedSampleIds); if(next.has(s.idx)) next.delete(s.idx); else next.add(s.idx); setSelectedSampleIds(next); }} className="w-3 h-3 accent-green-700 shrink-0" />
+                                        <span className={`text-[10px] font-bold truncate ${selectedSampleIds.has(s.idx) ? 'text-green-900' : 'text-slate-500'}`}>{s.name}</span>
+                                    </label>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="p-3 bg-white border-b flex justify-between items-center flex-none">
+                            <button onClick={() => setSelectedSampleIds(new Set())} className="text-[9px] font-black text-rose-500 hover:text-rose-700 transition-colors uppercase tracking-wider">Clear All</button>
+                            <span className="text-[9px] font-black text-green-700 bg-green-50 px-2 py-0.5 rounded-full border border-green-100">{selectedSampleIds.size} Selected</span>
+                        </div>
+                        <NodeInfoSection node={selectedNode} onClose={() => setSelectedNode(null)} onDelete={onDelete} />
+                    </aside>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [activeTab, setActiveTab] = useState('archive');
+            const [archiveData, setArchiveData] = useState([]);
+            const [tropeLibrary, setTropeLibrary] = useState([]);
+            const [savedChars, setSavedChars] = useState([]);
+
+            useEffect(() => {
+                const load = async () => {
+                    try {
+                        const [coords, scores, tropes, names, lib] = await Promise.all([
+                            d3.csv('./data/student_mdsCoords.csv'), d3.csv('./data/student_hxcScores.csv'),
+                            d3.csv('./data/student_assocTropes.csv'), d3.csv('./data/trope_scoredByHxc.csv'),
+                            d3.csv('./data/trope_scoredByHxc.csv')
+                        ]);
+                        const tMap = new Map(names.map(d => [d.trope_idx, d.trope_name]));
+                        const sMap = new Map(scores.map(d => [d.stu_idx, d]));
+                        const merged = coords.map(d => {
+                            const s = sMap.get(d.stu_idx);
+                            const tList = [];
+                            const tData = tropes.find(tr => tr.stu_idx === d.stu_idx);
+                            if (tData) {
+                                for (let i = 0; i <= 9; i++) {
+                                    const val = tData[`stu_trope_${i}`];
+                                    if (val && val.includes(';')) {
+                                        const [pIdx, pW] = val.split(';');
+                                        tList.push({ id: pIdx, name: tMap.get(pIdx), weight: +pW });
+                                    }
+                                }
+                            }
+                            return { idx: d.stu_idx, name: d.stu_name, x: Number(d.mds_x), y: Number(d.mds_y), H: Number(s.scr_H), E: Number(s.scr_E), X: Number(s.scr_X), A: Number(s.scr_A), C: Number(s.scr_C), O: Number(s.scr_O), tropes: tList.sort((a, b) => b.weight - a.weight) };
+                        });
+                        setArchiveData(merged); setTropeLibrary(lib);
+                    } catch (e) { console.error(e); }
+                };
+                load();
+            }, []);
+
+            return (
+                <div className="flex flex-col w-full h-screen">
+                    <header className="h-20 bg-white border-b px-10 flex items-center justify-between z-[100] shadow-sm">
+                        <div className="flex items-center gap-4">
+                            <div className="w-12 h-12 bg-indigo-600 rounded-2xl flex items-center justify-center shadow-lg"><Icon name="layout-dashboard" className="text-white" size={24} /></div>
+                            <div><h1 className="text-xl font-black tracking-tighter text-slate-900 uppercase">Tropes 2 Traits</h1><p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Character R&D Lab</p></div>
+                        </div>
+                        <nav className="flex bg-slate-100 p-1.5 rounded-2xl">
+                            {[{ id: 'archive', label: 'Sample Data', icon: "database" }, { id: 'designer', label: 'Customization', icon: "pen-tool" }].map(t => (
+                                <button key={t.id} onClick={() => setActiveTab(t.id)} className={`flex items-center gap-2 px-8 py-3 rounded-xl text-sm font-black transition-all ${activeTab === t.id ? 'bg-white shadow-xl text-indigo-600' : 'text-slate-500 hover:text-slate-800'}`}>
+                                    <Icon name={t.icon} size={18} /> {t.label}
+                                </button>
+                            ))}
+                        </nav>
+                        <div className="w-32 text-right"><span className="text-[10px] font-black text-slate-300 underline decoration-indigo-500 decoration-2 underline-offset-4 tracking-tighter uppercase">v3.6.1</span></div>
+                    </header>
+                    <main className="flex-1 overflow-hidden relative">
+                        {activeTab === 'archive' ? (
+                            <ArchiveView data={archiveData} />
+                        ) : (
+                            <DesignerView 
+                                savedChars={savedChars} 
+                                tropeLibrary={tropeLibrary} 
+                                archiveData={archiveData}
+                                onSave={c => setSavedChars([...savedChars, { ...c, id: `custom-${Date.now()}` }])} 
+                                onBatchSave={list => setSavedChars([...savedChars, ...list])}
+                                onDelete={id => setSavedChars(savedChars.filter(c => c.id !== id))} 
+                            />
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
